@@ -13,6 +13,7 @@ import 'package:go_router/go_router.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:hive_flutter/hive_flutter.dart';
+import 'ai_config.dart';
 import 'resource_launcher.dart' as resource_launcher;
 import 'skill_gap_page.dart';
 
@@ -2776,7 +2777,7 @@ $stages''';
         throw StateError('Firebase is not configured for this build.');
       }
       final model = FirebaseAI.googleAI().generativeModel(
-        model: 'gemini-3.8-flash',
+        model: pathfinderAiModel,
         generationConfig: GenerationConfig(
           temperature: 0.4,
           maxOutputTokens: 500,

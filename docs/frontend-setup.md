@@ -15,6 +15,8 @@ flutter run -d chrome --dart-define-from-file=firebase.web.json
 
 To run without Firebase, use `flutter run -d chrome`; discovery, quiz, saved careers, and progress still work in guest mode and stay in the browser.
 
+Both AI agents use the shared Firebase AI Logic model in `lib/ai_config.dart`. The default is `gemini-3.7-flash`; to change it for a build, pass `--dart-define=PATHFINDER_AI_MODEL=<supported-model-name>` so the skill-gap and career agents stay on the same model.
+
 ## Included screens and behavior
 
 - Home, searchable Explore, career detail and vertical task roadmap for all 43 careers.

@@ -6,6 +6,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_ai/firebase_ai.dart';
+import 'ai_config.dart';
 import 'main.dart';
 
 enum SkillProficiency {
@@ -412,7 +413,7 @@ Latest user question (answer this directly): $prompt
     try {
       if (Firebase.apps.isNotEmpty) {
         final model = FirebaseAI.googleAI().generativeModel(
-          model: 'gemini-3.8-flash',
+          model: pathfinderAiModel,
           generationConfig: GenerationConfig(
             temperature: 0.35,
             maxOutputTokens: 500,
