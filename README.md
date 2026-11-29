@@ -1,6 +1,8 @@
 # Pathfinder
 
 Pathfinder is a Flutter Web career guidance and roadmap app with personalized career discovery, a ten-question quiz, 43 career roadmaps, learning resources, progress tracking, Firebase sign-in, and AI career guidance.
+live prototype:-https://pathfinder-4de02.web.app/
+video demo link:-https://drive.google.com/file/d/1wvq8shqyIRxb9RrGKPIL9-isnAIWen4Y/view?usp=drive_link
 
 ## Start the app
 
