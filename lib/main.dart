@@ -13,7 +13,6 @@ import 'package:go_router/go_router.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:hive_flutter/hive_flutter.dart';
-import 'ai_config.dart';
 import 'ai_service.dart';
 import 'resource_launcher.dart' as resource_launcher;
 import 'skill_gap_page.dart';
@@ -2670,7 +2669,7 @@ class _AiCareerGuide extends StatefulWidget {
 class _AiCareerGuideState extends State<_AiCareerGuide> {
   final _inputController = TextEditingController();
   final List<({bool fromUser, String text})> _messages = [];
-  ChatSession? _chat;
+  final List<Content> _chatHistory = [];
   bool _sending = false;
 
   @override
@@ -2687,7 +2686,7 @@ class _AiCareerGuideState extends State<_AiCareerGuide> {
   void didUpdateWidget(covariant _AiCareerGuide oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.career['id'] != widget.career['id']) {
-      _chat = null;
+      _chatHistory.clear();
       _messages
         ..clear()
         ..add((
@@ -2775,36 +2774,34 @@ $stages''';
     });
     final answer = StringBuffer();
     try {
-      if (Firebase.apps.isEmpty) {
-        throw StateError('Firebase is not configured for this build.');
-      }
-      final model = FirebaseAI.googleAI().generativeModel(
-        model: pathfinderAiModel,
+      final message = Content.text('''Current Pathfinder context:
+$_careerContext
+
+Learner question: $question''');
+      final response = await PathfinderAiService.generateChatText(
+        history: _chatHistory,
+        message: message,
         generationConfig: GenerationConfig(
           temperature: 0.4,
           maxOutputTokens: 500,
         ),
-        systemInstruction: Content.system(
-          'You are Pathfinder’s AI Career Guide. Give supportive, practical, concise career guidance for the career in the context. '
-          'Use the supplied career and roadmap facts. Connect recommendations to the learner’s current progress and name specific next tasks when helpful. '
-          'Never claim to be a human mentor or invent personal experience, credentials, salaries, job openings, or verified reviews. '
-          'Flag uncertainty about local hiring requirements and avoid guaranteeing employment outcomes. Give an actionable answer in plain language, usually in 3–5 short sentences, and always finish the final sentence.',
-        ),
+        systemInstruction:
+            'You are Pathfinder’s AI Career Guide. Give supportive, practical, concise career guidance for the career in the context. '
+            'Use the supplied career and roadmap facts. Connect recommendations to the learner’s current progress and name specific next tasks when helpful. '
+            'Never claim to be a human mentor or invent personal experience, credentials, salaries, job openings, or verified reviews. '
+            'Flag uncertainty about local hiring requirements and avoid guaranteeing employment outcomes. Give an actionable answer in plain language, usually in 3–5 short sentences, and always finish the final sentence.',
       );
-      _chat ??= model.startChat();
-      final response = await PathfinderAiService.sendChatMessage(
-        _chat!,
-        Content.text('''Current Pathfinder context:
-$_careerContext
-
-Learner question: $question'''),
-      );
+      _chatHistory
+        ..add(message)
+        ..add(Content.model([TextPart(response)]));
+      if (_chatHistory.length > 12) {
+        _chatHistory.removeRange(0, _chatHistory.length - 12);
+      }
       answer.write(response);
       if (mounted) {
         setState(() => _messages.add((fromUser: false, text: response)));
       }
     } catch (error) {
-      _chat = null;
       if (!mounted) return;
       if (!answer.isEmpty) {
         setState(
@@ -2826,7 +2823,7 @@ Learner question: $question'''),
   }
 
   void _startNewChat() {
-    _chat = null;
+    _chatHistory.clear();
     setState(() {
       _messages
         ..clear()

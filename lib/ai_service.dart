@@ -13,7 +13,9 @@ import 'ai_config.dart';
 /// request, and every network operation has a firm deadline.
 abstract final class PathfinderAiService {
   static const _appCheckTimeout = Duration(seconds: 15);
-  static const _generationTimeout = Duration(seconds: 60);
+  static const _generationTimeout = Duration(seconds: 40);
+  static const _fallbackModels = <String>['gemini-3.5-flash-lite'];
+  static String _activeModel = pathfinderAiModel;
 
   static Future<void> _ensureReady() async {
     if (Firebase.apps.isEmpty) {
@@ -35,10 +37,11 @@ abstract final class PathfinderAiService {
   }
 
   static GenerativeModel _model({
+    required String modelName,
     required String systemInstruction,
     required GenerationConfig generationConfig,
   }) => FirebaseAI.googleAI().generativeModel(
-    model: pathfinderAiModel,
+    model: modelName,
     generationConfig: generationConfig,
     systemInstruction: Content.system(systemInstruction),
   );
@@ -49,37 +52,81 @@ abstract final class PathfinderAiService {
     required GenerationConfig generationConfig,
   }) async {
     await _ensureReady();
-    final response = await _model(
-      systemInstruction: systemInstruction,
-      generationConfig: generationConfig,
-    ).generateContent([Content.text(prompt)]).timeout(_generationTimeout);
-    final text = response.text?.trim();
+    return _withModelFallback((modelName) async {
+      final response = await _model(
+        modelName: modelName,
+        systemInstruction: systemInstruction,
+        generationConfig: generationConfig,
+      ).generateContent([Content.text(prompt)]).timeout(_generationTimeout);
+      return _requireText(response.text);
+    });
+  }
+
+  static Future<String> generateChatText({
+    required String systemInstruction,
+    required GenerationConfig generationConfig,
+    required List<Content> history,
+    required Content message,
+  }) async {
+    await _ensureReady();
+    return _withModelFallback((modelName) async {
+      final chat = _model(
+        modelName: modelName,
+        systemInstruction: systemInstruction,
+        generationConfig: generationConfig,
+      ).startChat(history: history);
+      final response = await chat
+          .sendMessage(message)
+          .timeout(_generationTimeout);
+      return _requireText(response.text);
+    });
+  }
+
+  static String _requireText(String? responseText) {
+    final text = responseText?.trim();
     if (text == null || text.isEmpty) {
       throw StateError('Firebase AI Logic returned an empty response.');
     }
     return text;
   }
 
-  static Future<String> sendChatMessage(
-    ChatSession chat,
-    Content message,
+  static Future<String> _withModelFallback(
+    Future<String> Function(String modelName) request,
   ) async {
-    await _ensureReady();
-    final response = await chat
-        .sendMessage(message)
-        .timeout(_generationTimeout);
-    final text = response.text?.trim();
-    if (text == null || text.isEmpty) {
-      throw StateError('Firebase AI Logic returned an empty response.');
+    final modelNames = <String>[
+      _activeModel,
+      ..._fallbackModels.where((model) => model != _activeModel),
+    ];
+    Object? lastError;
+    for (var index = 0; index < modelNames.length; index++) {
+      final modelName = modelNames[index];
+      try {
+        final response = await request(modelName);
+        _activeModel = modelName;
+        return response;
+      } catch (error) {
+        lastError = error;
+        final hasFallback = index + 1 < modelNames.length;
+        if (!hasFallback || !_shouldTryFallback(error)) rethrow;
+      }
     }
-    return text;
+    throw lastError ?? StateError('Firebase AI could not generate a response.');
+  }
+
+  static bool _shouldTryFallback(Object error) {
+    final detail = error.toString().toLowerCase();
+    return RegExp(r'\b(404|429|500|502|503|504)\b').hasMatch(detail) ||
+        detail.contains('high demand') ||
+        detail.contains('overloaded') ||
+        detail.contains('temporarily unavailable') ||
+        detail.contains('not found');
   }
 
   static String explainFailure(Object error) {
     final detail = error.toString();
     final normalized = detail.toLowerCase();
     if (error is TimeoutException) {
-      return 'Firebase AI timed out. Please try again.';
+      return 'Firebase AI timed out on both supported models. Please try again shortly.';
     }
     if (normalized.contains('app check') ||
         normalized.contains('appcheck') ||
@@ -88,7 +135,12 @@ abstract final class PathfinderAiService {
           'reCAPTCHA Enterprise site key and App Check registration.';
     }
     if (normalized.contains('quota') || normalized.contains('429')) {
-      return 'Firebase AI quota is temporarily exhausted. Please try again later.';
+      return 'Firebase AI is currently at capacity on both supported models. Please try again shortly.';
+    }
+    if (normalized.contains('high demand') ||
+        normalized.contains('overloaded') ||
+        RegExp(r'\b(500|502|503|504)\b').hasMatch(normalized)) {
+      return 'Firebase AI is temporarily overloaded on both supported models. Please try again shortly.';
     }
     if (normalized.contains('not found') ||
         normalized.contains('model') && normalized.contains('404')) {
