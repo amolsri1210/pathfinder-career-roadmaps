@@ -1,12 +1,10 @@
-import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:hive_flutter/hive_flutter.dart';
-import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_ai/firebase_ai.dart';
-import 'ai_config.dart';
+import 'ai_service.dart';
 import 'main.dart';
 
 enum SkillProficiency {
@@ -411,14 +409,13 @@ Latest user question (answer this directly): $prompt
 ''';
 
     try {
-      if (Firebase.apps.isNotEmpty) {
-        final model = FirebaseAI.googleAI().generativeModel(
-          model: pathfinderAiModel,
-          generationConfig: GenerationConfig(
-            temperature: 0.35,
-            maxOutputTokens: 500,
-          ),
-          systemInstruction: Content.system(
+      final response = await PathfinderAiService.generateText(
+        prompt: contextPrompt,
+        generationConfig: GenerationConfig(
+          temperature: 0.35,
+          maxOutputTokens: 500,
+        ),
+        systemInstruction:
             'You are Pathfinder’s field-aware learning and skill-gap agent. '
             'Answer every user question directly and make the subject they ask about the focus of the reply. '
             'Use the learner’s stated target field/career as context, and follow a more specific field or topic they name in their question. '
@@ -427,34 +424,11 @@ Latest user question (answer this directly): $prompt
             'Give field-specific explanations and examples, and distinguish known facts from assumptions. If a question is ambiguous, answer the likeliest interpretation and briefly state the assumption. '
             'Only recommend projects, study plans, or interview preparation when the user asks for them or they directly help answer the question. '
             'Keep replies concise (3-5 short paragraphs), structured with bullets where useful, and practical.',
-          ),
-        );
-        await for (final response
-            in model
-                .generateContentStream([Content.text(contextPrompt)])
-                .timeout(const Duration(seconds: 30))) {
-          final chunk = response.text ?? '';
-          if (chunk.isEmpty) continue;
-          answer.write(chunk);
-          if (!mounted) return;
-          setState(() {
-            if (_agentMessages.isNotEmpty && !_agentMessages.last.fromUser) {
-              final last = _agentMessages.last;
-              _agentMessages[_agentMessages.length - 1] = (
-                fromUser: false,
-                text: '${last.text}$chunk',
-              );
-            } else {
-              _agentMessages.add((fromUser: false, text: chunk));
-            }
-          });
-        }
-        if (answer.toString().trim().isEmpty) {
-          throw StateError('The AI agent returned an empty response.');
-        }
-        return;
+      );
+      answer.write(response);
+      if (mounted) {
+        setState(() => _agentMessages.add((fromUser: false, text: response)));
       }
-      throw StateError('Firebase AI not configured or empty response');
     } catch (error) {
       if (!answer.isEmpty) {
         if (mounted) {
@@ -470,15 +444,8 @@ Latest user question (answer this directly): $prompt
       }
       // Be transparent instead of substituting unrelated gap advice when AI is unavailable.
       final fallbackResponse = _generateIntelligentFallback(prompt, report);
-      final errorDetail = error.toString().toLowerCase();
-      final appCheckFailed =
-          errorDetail.contains('app check') ||
-          errorDetail.contains('appcheck');
-      final availabilityNote = error is TimeoutException
-          ? '\n\nThe AI service took too long to respond. Please try again in a moment.'
-          : appCheckFailed
-          ? '\n\nFirebase App Check rejected the AI request. Check the production App Check configuration and authorized site key.'
-          : '\n\nThe AI service is unavailable right now. Check Firebase AI Logic setup and try again.';
+      final availabilityNote =
+          '\n\n${PathfinderAiService.explainFailure(error)}';
       if (mounted) {
         setState(
           () => _agentMessages.add((

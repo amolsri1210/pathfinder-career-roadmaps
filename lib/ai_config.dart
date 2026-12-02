@@ -4,5 +4,5 @@
 /// changing models so every agent moves together.
 const pathfinderAiModel = String.fromEnvironment(
   'PATHFINDER_AI_MODEL',
-  defaultValue: 'gemini-3.7-flash',
+  defaultValue: 'gemini-3.8-flash',
 );

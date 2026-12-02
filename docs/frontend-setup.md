@@ -15,7 +15,7 @@ flutter run -d chrome --dart-define-from-file=firebase.web.json
 
 To run without Firebase, use `flutter run -d chrome`; discovery, quiz, saved careers, and progress still work in guest mode and stay in the browser.
 
-Both AI agents use the shared Firebase AI Logic model in `lib/ai_config.dart`. The default is `gemini-3.7-flash`; to change it for a build, pass `--dart-define=PATHFINDER_AI_MODEL=<supported-model-name>` so the skill-gap and career agents stay on the same model.
+Both AI agents use the shared Firebase AI Logic service and model in `lib/ai_service.dart` and `lib/ai_config.dart`. The default is `gemini-3.8-flash`; to change it for a build, pass `--dart-define=PATHFINDER_AI_MODEL=<supported-model-name>` so the skill-gap and career agents stay on the same model. Requests verify that Firebase App Check can provide a token and use a single response with a 60-second deadline, avoiding a stream that can leave an agent waiting indefinitely. Production web builds must include `FIREBASE_APPCHECK_SITE_KEY`, registered for the same Firebase Web App and authorized production domain.
 
 ## Included screens and behavior
 

@@ -14,6 +14,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'ai_config.dart';
+import 'ai_service.dart';
 import 'resource_launcher.dart' as resource_launcher;
 import 'skill_gap_page.dart';
 
@@ -262,6 +263,7 @@ void main() async {
       await FirebaseAppCheck.instance.activate(
         providerWeb: ReCaptchaEnterpriseProvider(appCheckSiteKey),
       );
+      await FirebaseAppCheck.instance.setTokenAutoRefreshEnabled(true);
     } else if (appCheckDebug) {
       await FirebaseAppCheck.instance.activate(providerWeb: WebDebugProvider());
     }
@@ -2790,33 +2792,16 @@ $stages''';
         ),
       );
       _chat ??= model.startChat();
-      await for (final response
-          in _chat!
-              .sendMessageStream(
-                Content.text('''Current Pathfinder context:
+      final response = await PathfinderAiService.sendChatMessage(
+        _chat!,
+        Content.text('''Current Pathfinder context:
 $_careerContext
 
 Learner question: $question'''),
-              )
-              .timeout(const Duration(seconds: 30))) {
-        final chunk = response.text ?? '';
-        if (chunk.isEmpty) continue;
-        answer.write(chunk);
-        if (!mounted) return;
-        setState(() {
-          if (_messages.isNotEmpty && !_messages.last.fromUser) {
-            final last = _messages.last;
-            _messages[_messages.length - 1] = (
-              fromUser: false,
-              text: '${last.text}$chunk',
-            );
-          } else {
-            _messages.add((fromUser: false, text: chunk));
-          }
-        });
-      }
-      if (answer.toString().trim().isEmpty) {
-        throw StateError('The AI guide returned an empty response.');
+      );
+      answer.write(response);
+      if (mounted) {
+        setState(() => _messages.add((fromUser: false, text: response)));
       }
     } catch (error) {
       _chat = null;
@@ -2831,26 +2816,9 @@ Learner question: $question'''),
         );
         return;
       }
-      final detail = error.toString();
-      final normalizedDetail = detail.toLowerCase();
-      final appCheckFailed =
-          normalizedDetail.contains('app check') ||
-          normalizedDetail.contains('appcheck');
-      final message = detail.contains('Firebase is not configured')
-          ? _roadmapBasedFallback(
-              'AI guidance is not connected in this build yet.',
-            )
-          : error is TimeoutException
-          ? _roadmapBasedFallback(
-              'The AI guide took too long to respond. Here is a roadmap-based next step while it is unavailable.',
-            )
-          : appCheckFailed
-          ? _roadmapBasedFallback(
-              'Firebase App Check blocked the AI request. Check the production App Check configuration and authorized site key.',
-            )
-          : _roadmapBasedFallback(
-              'The AI guide could not reach Firebase AI Logic. Check that it is enabled for this project.',
-            );
+      final message = _roadmapBasedFallback(
+        PathfinderAiService.explainFailure(error),
+      );
       setState(() => _messages.add((fromUser: false, text: message)));
     } finally {
       if (mounted) setState(() => _sending = false);
