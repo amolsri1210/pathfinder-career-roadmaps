@@ -14,7 +14,10 @@ import 'ai_config.dart';
 abstract final class PathfinderAiService {
   static const _appCheckTimeout = Duration(seconds: 15);
   static const _generationTimeout = Duration(seconds: 40);
-  static const _fallbackModels = <String>['gemini-3.5-flash-lite'];
+  static const _fallbackModels = <String>[
+    'gemini-3.5-flash-lite',
+    'gemini-4-hydrogen',
+  ];
   static String _activeModel = pathfinderAiModel;
 
   static Future<void> _ensureReady() async {
@@ -100,20 +103,29 @@ abstract final class PathfinderAiService {
     Object? lastError;
     for (var index = 0; index < modelNames.length; index++) {
       final modelName = modelNames[index];
-      try {
-        final response = await request(modelName);
-        _activeModel = modelName;
-        return response;
-      } catch (error) {
-        lastError = error;
-        final hasFallback = index + 1 < modelNames.length;
-        if (!hasFallback || !_shouldTryFallback(error)) rethrow;
+      for (var attempt = 0; attempt < 2; attempt++) {
+        try {
+          final response = await request(modelName);
+          _activeModel = modelName;
+          return response;
+        } catch (error) {
+          lastError = error;
+          final hasFallback = index + 1 < modelNames.length;
+          if (!_shouldTryFallback(error)) rethrow;
+          if (attempt == 0 && _isRateLimited(error)) {
+            await Future<void>.delayed(const Duration(seconds: 2));
+            continue;
+          }
+          if (!hasFallback) rethrow;
+          break;
+        }
       }
     }
     throw lastError ?? StateError('Firebase AI could not generate a response.');
   }
 
   static bool _shouldTryFallback(Object error) {
+    if (error is TimeoutException) return true;
     final detail = error.toString().toLowerCase();
     return RegExp(r'\b(404|429|500|502|503|504)\b').hasMatch(detail) ||
         detail.contains('high demand') ||
@@ -122,11 +134,16 @@ abstract final class PathfinderAiService {
         detail.contains('not found');
   }
 
+  static bool _isRateLimited(Object error) {
+    final detail = error.toString().toLowerCase();
+    return RegExp(r'\b(429|resource exhausted)\b').hasMatch(detail);
+  }
+
   static String explainFailure(Object error) {
     final detail = error.toString();
     final normalized = detail.toLowerCase();
     if (error is TimeoutException) {
-      return 'Firebase AI timed out on both supported models. Please try again shortly.';
+      return 'Firebase AI timed out on all available models. Please try again shortly.';
     }
     if (normalized.contains('app check') ||
         normalized.contains('appcheck') ||
@@ -135,12 +152,12 @@ abstract final class PathfinderAiService {
           'reCAPTCHA Enterprise site key and App Check registration.';
     }
     if (normalized.contains('quota') || normalized.contains('429')) {
-      return 'Firebase AI is currently at capacity on both supported models. Please try again shortly.';
+      return 'Firebase AI is rate-limited on all available models. Please try again later; if this continues, review the Firebase project’s Gemini API quota.';
     }
     if (normalized.contains('high demand') ||
         normalized.contains('overloaded') ||
         RegExp(r'\b(500|502|503|504)\b').hasMatch(normalized)) {
-      return 'Firebase AI is temporarily overloaded on both supported models. Please try again shortly.';
+      return 'Firebase AI is temporarily overloaded on all available models. Please try again shortly.';
     }
     if (normalized.contains('not found') ||
         normalized.contains('model') && normalized.contains('404')) {
