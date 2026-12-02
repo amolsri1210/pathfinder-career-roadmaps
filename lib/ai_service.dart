@@ -1,45 +1,85 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:firebase_ai/firebase_ai.dart';
 import 'package:firebase_app_check/firebase_app_check.dart';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:http/http.dart' as http;
 
 import 'ai_config.dart';
 
-/// The shared Firebase AI request path used by every Pathfinder agent.
+const _pathfinderAiEndpoint = String.fromEnvironment('PATHFINDER_AI_ENDPOINT');
+
+/// Shared client for the Pathfinder AI agents.
 ///
-/// A single response avoids leaving the chat UI stuck when a streaming
-/// connection never emits its first chunk. App Check is checked before each
-/// request, and every network operation has a firm deadline.
+/// Requests use the server-side proxy in `worker/` when configured. The Gemini
+/// API key stays server-side; Firebase AI Logic remains a transition fallback.
 abstract final class PathfinderAiService {
+  static const _requestTimeout = Duration(seconds: 45);
   static const _appCheckTimeout = Duration(seconds: 15);
-  static const _generationTimeout = Duration(seconds: 40);
   static const _fallbackModels = <String>[
     'gemini-3.5-flash-lite',
     'gemini-4-hydrogen',
   ];
+  static final _client = http.Client();
   static String _activeModel = pathfinderAiModel;
 
-  static Future<void> _ensureReady() async {
-    if (Firebase.apps.isEmpty) {
-      throw StateError('Firebase is not configured for this build.');
-    }
+  static Future<String> generateText({
+    required String prompt,
+    required String systemInstruction,
+    required double temperature,
+    required int maxOutputTokens,
+  }) async => _pathfinderAiEndpoint.isNotEmpty
+      ? _generate(
+          systemInstruction: systemInstruction,
+          temperature: temperature,
+          maxOutputTokens: maxOutputTokens,
+          contents: [
+            {'role': 'user', 'text': prompt},
+          ],
+        )
+      : _generateFirebase(
+          prompt: prompt,
+          systemInstruction: systemInstruction,
+          generationConfig: GenerationConfig(
+            temperature: temperature,
+            maxOutputTokens: maxOutputTokens,
+          ),
+        );
 
-    var token = await FirebaseAppCheck.instance.getToken().timeout(
-      _appCheckTimeout,
-    );
-    token ??= await FirebaseAppCheck.instance
-        .getToken(true)
-        .timeout(_appCheckTimeout);
-    if (token == null || token.isEmpty) {
-      throw StateError(
-        'Firebase App Check did not return a token. Verify the production '
-        'reCAPTCHA Enterprise site key and Firebase App Check registration.',
-      );
-    }
-  }
+  static Future<String> generateChatText({
+    required String systemInstruction,
+    required double temperature,
+    required int maxOutputTokens,
+    required List<({String role, String text})> history,
+    required String message,
+  }) async => _pathfinderAiEndpoint.isNotEmpty
+      ? _generate(
+          systemInstruction: systemInstruction,
+          temperature: temperature,
+          maxOutputTokens: maxOutputTokens,
+          contents: [
+            ...history.map((item) => {'role': item.role, 'text': item.text}),
+            {'role': 'user', 'text': message},
+          ],
+        )
+      : _generateFirebaseChat(
+          systemInstruction: systemInstruction,
+          generationConfig: GenerationConfig(
+            temperature: temperature,
+            maxOutputTokens: maxOutputTokens,
+          ),
+          history: history
+              .map(
+                (item) => item.role == 'model'
+                    ? Content.model([TextPart(item.text)])
+                    : Content.text(item.text),
+              )
+              .toList(),
+          message: Content.text(message),
+        );
 
-  static GenerativeModel _model({
+  static GenerativeModel _firebaseModel({
     required String modelName,
     required String systemInstruction,
     required GenerationConfig generationConfig,
@@ -49,76 +89,74 @@ abstract final class PathfinderAiService {
     systemInstruction: Content.system(systemInstruction),
   );
 
-  static Future<String> generateText({
+  static Future<void> _ensureFirebaseReady() async {
+    if (Firebase.apps.isEmpty) {
+      throw StateError('Firebase is not configured for this build.');
+    }
+    var token = await FirebaseAppCheck.instance.getToken().timeout(
+      _appCheckTimeout,
+    );
+    token ??= await FirebaseAppCheck.instance
+        .getToken(true)
+        .timeout(_appCheckTimeout);
+    if (token == null || token.isEmpty) {
+      throw StateError('Firebase App Check did not return a token.');
+    }
+  }
+
+  static Future<String> _generateFirebase({
     required String prompt,
     required String systemInstruction,
     required GenerationConfig generationConfig,
   }) async {
-    await _ensureReady();
-    return _withModelFallback((modelName) async {
-      final response = await _model(
-        modelName: modelName,
+    await _ensureFirebaseReady();
+    return _withFirebaseFallback((model) async {
+      final response = await _firebaseModel(
+        modelName: model,
         systemInstruction: systemInstruction,
         generationConfig: generationConfig,
-      ).generateContent([Content.text(prompt)]).timeout(_generationTimeout);
+      ).generateContent([Content.text(prompt)]).timeout(_requestTimeout);
       return _requireText(response.text);
     });
   }
 
-  static Future<String> generateChatText({
+  static Future<String> _generateFirebaseChat({
     required String systemInstruction,
     required GenerationConfig generationConfig,
     required List<Content> history,
     required Content message,
   }) async {
-    await _ensureReady();
-    return _withModelFallback((modelName) async {
-      final chat = _model(
-        modelName: modelName,
-        systemInstruction: systemInstruction,
-        generationConfig: generationConfig,
-      ).startChat(history: history);
-      final response = await chat
-          .sendMessage(message)
-          .timeout(_generationTimeout);
+    await _ensureFirebaseReady();
+    return _withFirebaseFallback((model) async {
+      final response =
+          await _firebaseModel(
+                modelName: model,
+                systemInstruction: systemInstruction,
+                generationConfig: generationConfig,
+              )
+              .startChat(history: history)
+              .sendMessage(message)
+              .timeout(_requestTimeout);
       return _requireText(response.text);
     });
   }
 
-  static String _requireText(String? responseText) {
-    final text = responseText?.trim();
-    if (text == null || text.isEmpty) {
-      throw StateError('Firebase AI Logic returned an empty response.');
-    }
-    return text;
-  }
-
-  static Future<String> _withModelFallback(
-    Future<String> Function(String modelName) request,
+  static Future<String> _withFirebaseFallback(
+    Future<String> Function(String model) request,
   ) async {
-    final modelNames = <String>[
+    final models = <String>[
       _activeModel,
       ..._fallbackModels.where((model) => model != _activeModel),
     ];
     Object? lastError;
-    for (var index = 0; index < modelNames.length; index++) {
-      final modelName = modelNames[index];
-      for (var attempt = 0; attempt < 2; attempt++) {
-        try {
-          final response = await request(modelName);
-          _activeModel = modelName;
-          return response;
-        } catch (error) {
-          lastError = error;
-          final hasFallback = index + 1 < modelNames.length;
-          if (!_shouldTryFallback(error)) rethrow;
-          if (attempt == 0 && _isRateLimited(error)) {
-            await Future<void>.delayed(const Duration(seconds: 2));
-            continue;
-          }
-          if (!hasFallback) rethrow;
-          break;
-        }
+    for (var index = 0; index < models.length; index++) {
+      try {
+        final answer = await request(models[index]);
+        _activeModel = models[index];
+        return answer;
+      } catch (error) {
+        lastError = error;
+        if (!_shouldTryFallback(error) || index == models.length - 1) rethrow;
       }
     }
     throw lastError ?? StateError('Firebase AI could not generate a response.');
@@ -134,40 +172,86 @@ abstract final class PathfinderAiService {
         detail.contains('not found');
   }
 
-  static bool _isRateLimited(Object error) {
-    final detail = error.toString().toLowerCase();
-    return RegExp(r'\b(429|resource exhausted)\b').hasMatch(detail);
+  static String _requireText(String? value) {
+    final text = value?.trim();
+    if (text == null || text.isEmpty)
+      throw StateError('AI returned an empty response.');
+    return text;
+  }
+
+  static Future<String> _generate({
+    required String systemInstruction,
+    required double temperature,
+    required int maxOutputTokens,
+    required List<Map<String, String>> contents,
+  }) async {
+    final endpoint = Uri.tryParse(_pathfinderAiEndpoint);
+    if (endpoint == null || !endpoint.hasScheme || !endpoint.hasAuthority) {
+      throw StateError(
+        'AI Studio is not connected yet. Add the Cloudflare and AI Studio '
+        'GitHub Actions secrets, then redeploy the prototype.',
+      );
+    }
+
+    final response = await _client
+        .post(
+          endpoint,
+          headers: const {'Content-Type': 'application/json'},
+          body: jsonEncode({
+            'systemInstruction': systemInstruction,
+            'generationConfig': {
+              'temperature': temperature,
+              'maxOutputTokens': maxOutputTokens.clamp(1, 800),
+            },
+            'contents': contents,
+          }),
+        )
+        .timeout(_requestTimeout);
+
+    Map<String, dynamic> body;
+    try {
+      body = jsonDecode(response.body) as Map<String, dynamic>;
+    } on FormatException {
+      throw StateError('The AI service returned an invalid response.');
+    }
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      final message = body['error']?.toString();
+      throw StateError(
+        message?.isNotEmpty == true
+            ? message!
+            : 'AI Studio request failed (${response.statusCode}).',
+      );
+    }
+
+    final text = body['text']?.toString().trim();
+    if (text == null || text.isEmpty) {
+      throw StateError('AI Studio returned an empty response.');
+    }
+    return text;
   }
 
   static String explainFailure(Object error) {
+    if (error is TimeoutException) {
+      return 'AI Studio took too long to respond. Please try again shortly.';
+    }
     final detail = error.toString();
     final normalized = detail.toLowerCase();
-    if (error is TimeoutException) {
-      return 'Firebase AI timed out on all available models. Please try again shortly.';
+    if (normalized.contains('429') || normalized.contains('rate limit')) {
+      return 'The free AI Studio request limit has been reached. Please try again later.';
     }
-    if (normalized.contains('app check') ||
-        normalized.contains('appcheck') ||
-        normalized.contains('did not return a token')) {
-      return 'Firebase App Check could not verify this app. Check the web '
-          'reCAPTCHA Enterprise site key and App Check registration.';
+    if (normalized.contains('not connected yet')) {
+      return 'AI Studio is not connected yet. The prototype owner needs to finish the free proxy setup.';
     }
-    if (normalized.contains('quota') || normalized.contains('429')) {
-      return 'Firebase AI is rate-limited on all available models. Please try again later; if this continues, review the Firebase project’s Gemini API quota.';
+    if (normalized.contains('failed host lookup') ||
+        normalized.contains('clientexception')) {
+      return 'Could not reach the AI service. Please check your connection and try again.';
     }
-    if (normalized.contains('high demand') ||
-        normalized.contains('overloaded') ||
-        RegExp(r'\b(500|502|503|504)\b').hasMatch(normalized)) {
-      return 'Firebase AI is temporarily overloaded on all available models. Please try again shortly.';
+    if (normalized.contains('app check') || normalized.contains('appcheck')) {
+      return 'Firebase App Check could not verify this app. Please refresh and try again.';
     }
-    if (normalized.contains('not found') ||
-        normalized.contains('model') && normalized.contains('404')) {
-      return 'The configured Firebase AI model is unavailable. Check the '
-          'PATHFINDER_AI_MODEL build setting.';
+    if (normalized.contains('quota') || normalized.contains('resource exhausted')) {
+      return 'The current Gemini free quota is temporarily exhausted. Please try again later.';
     }
-    if (normalized.contains('firebase ai logic') ||
-        normalized.contains('service api not enabled')) {
-      return 'Firebase AI Logic is not enabled for this Firebase project.';
-    }
-    return 'Firebase AI request failed: $detail';
+    return 'AI request failed: $detail';
   }
 }

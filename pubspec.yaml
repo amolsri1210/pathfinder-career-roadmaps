@@ -46,6 +46,7 @@ dependencies:
   url_launcher: ^6.3.3
   share_plus: ^13.3.1
   firebase_ai: ^5.1.0
+  http: ^1.4.0
 
 dev_dependencies:
   flutter_test:

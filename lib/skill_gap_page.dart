@@ -3,7 +3,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:hive_flutter/hive_flutter.dart';
-import 'package:firebase_ai/firebase_ai.dart';
 import 'ai_service.dart';
 import 'main.dart';
 
@@ -411,10 +410,8 @@ Latest user question (answer this directly): $prompt
     try {
       final response = await PathfinderAiService.generateText(
         prompt: contextPrompt,
-        generationConfig: GenerationConfig(
-          temperature: 0.35,
-          maxOutputTokens: 500,
-        ),
+        temperature: 0.35,
+        maxOutputTokens: 500,
         systemInstruction:
             'You are Pathfinder’s field-aware learning and skill-gap agent. '
             'Answer every user question directly and make the subject they ask about the focus of the reply. '

@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_ai/firebase_ai.dart';
 import 'package:firebase_app_check/firebase_app_check.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -2669,7 +2668,7 @@ class _AiCareerGuide extends StatefulWidget {
 class _AiCareerGuideState extends State<_AiCareerGuide> {
   final _inputController = TextEditingController();
   final List<({bool fromUser, String text})> _messages = [];
-  final List<Content> _chatHistory = [];
+  final List<({String role, String text})> _chatHistory = [];
   bool _sending = false;
 
   @override
@@ -2774,17 +2773,16 @@ $stages''';
     });
     final answer = StringBuffer();
     try {
-      final message = Content.text('''Current Pathfinder context:
+      final message =
+          '''Current Pathfinder context:
 $_careerContext
 
-Learner question: $question''');
+Learner question: $question''';
       final response = await PathfinderAiService.generateChatText(
         history: _chatHistory,
         message: message,
-        generationConfig: GenerationConfig(
-          temperature: 0.4,
-          maxOutputTokens: 500,
-        ),
+        temperature: 0.4,
+        maxOutputTokens: 500,
         systemInstruction:
             'You are Pathfinder’s AI Career Guide. Give supportive, practical, concise career guidance for the career in the context. '
             'Use the supplied career and roadmap facts. Connect recommendations to the learner’s current progress and name specific next tasks when helpful. '
@@ -2792,8 +2790,8 @@ Learner question: $question''');
             'Flag uncertainty about local hiring requirements and avoid guaranteeing employment outcomes. Give an actionable answer in plain language, usually in 3–5 short sentences, and always finish the final sentence.',
       );
       _chatHistory
-        ..add(message)
-        ..add(Content.model([TextPart(response)]));
+        ..add((role: 'user', text: message))
+        ..add((role: 'model', text: response));
       if (_chatHistory.length > 12) {
         _chatHistory.removeRange(0, _chatHistory.length - 12);
       }
